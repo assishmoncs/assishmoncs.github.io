@@ -81,7 +81,7 @@
   function syncThemeUI() {
     const isDark = document.documentElement.dataset.theme !== 'light';
     themeBtn.setAttribute('aria-label', `Switch to ${isDark ? 'Solar Alabaster light' : 'Obsidian Singularity dark'} theme`);
-    $('meta[name="theme-color"]').content = isDark ? '#05070c' : '#f2eee5';
+    $('meta[name="theme-color"]').content = isDark ? '#05070c' : '#f4efe6';
   }
   themeBtn.addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
