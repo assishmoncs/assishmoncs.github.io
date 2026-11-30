@@ -12,28 +12,6 @@
   document.documentElement.classList.add('js');
   $('#year').textContent = new Date().getFullYear();
 
-  // --- HEADER BRAND TYPEWRITER ANIMATION (ASSISH + blinking _) ---
-  const brandTyped = $('#brand-typed');
-  if (brandTyped && !reducedMotion.matches) {
-    const fullText = 'ASSISH';
-    let typedStarted = false;
-    const startTyping = () => {
-      if (typedStarted) return;
-      typedStarted = true;
-      brandTyped.textContent = '';
-      let i = 0;
-      const step = () => {
-        i++;
-        brandTyped.textContent = fullText.slice(0, i);
-        if (i < fullText.length) setTimeout(step, 115);
-      };
-      setTimeout(step, 140);
-    };
-    document.addEventListener('preloaderDone', startTyping, { once: true });
-    const pre = $('#preloader-3d');
-    if (!pre || pre.hidden || pre.dataset.done) startTyping();
-  }
-
   // --- 0. PROCEDURAL WEB AUDIO MICRO-SOUND SYNTHESIZER (Muted by Default) ---
   let soundEnabled = false;
   let audioCtx = null;
@@ -85,7 +63,7 @@
   function syncThemeUI() {
     const isDark = document.documentElement.dataset.theme === 'dark';
     themeBtn.setAttribute('aria-label', `Switch to ${isDark ? 'light alabaster' : 'dark blueprint'} theme`);
-    $('meta[name="theme-color"]').content = isDark ? '#101216' : '#f5f1e8';
+    $('meta[name="theme-color"]').content = isDark ? '#090d12' : '#f5f1e8';
   }
   themeBtn.addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -293,6 +271,7 @@
   function loadStageFromCard(card, animateFlip = true) {
     if (!card || !stageCard) return;
     activeCard = card;
+    document.dispatchEvent(new CustomEvent('projectscenechange', { detail: Number(card.dataset.index) }));
     cards.forEach(c => c.classList.toggle('is-active', c === card));
 
     const apply = () => {

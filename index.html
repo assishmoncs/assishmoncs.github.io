@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -17,35 +17,22 @@
   <meta name="twitter:title" content="ASSISHMON CS">
   <meta name="twitter:description" content="Nine selected projects. Full-stack applications, intelligent tools, and native experiences.">
   <meta name="twitter:image" content="https://assishmoncs.tech/assets/profile.png">
-  <meta name="theme-color" content="#f5f1e8">
+  <meta name="theme-color" content="#090d12">
   <link rel="icon" href="assets/favicon.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400;1,6..72,500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
   <script src="js/theme.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.13.0/gsap.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.13.0/ScrollTrigger.min.js" defer></script>
+  <script src="js/scene-geometry.js" defer></script>
+  <script src="js/scene-renderer.js" defer></script>
   <script src="js/scene.js" defer></script>
-  <script src="js/journey.js" defer></script>
   <script src="js/main.js" defer></script>
 </head>
 <body>
-  <!-- 3D WebGL Loading Screen -->
-  <div class="preloader-3d" id="preloader-3d" role="status" aria-label="Loading portfolio">
-    <div class="preloader-curtain is-top"></div>
-    <div class="preloader-curtain is-bottom"></div>
-    <canvas id="preloader-canvas" aria-hidden="true"></canvas>
-    <div class="preloader-hud">
-      <span class="preloader-label">ASSISHMON CS</span>
-      <span class="preloader-pct" id="preloader-pct">00%</span>
-      <div class="preloader-track"><i id="preloader-bar"></i></div>
-    </div>
-  </div>
-
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="blueprint-grid" aria-hidden="true"></div>
+  <div class="world" aria-hidden="true"><canvas id="world-canvas"></canvas></div>
   <div class="scroll-progress" aria-hidden="true"></div>
 
   <!-- Minimal Section Rail -->
@@ -61,7 +48,7 @@
   <header class="site-header">
     <div class="header-rail container">
       <a class="brand-mark" href="#home" aria-label="ASSISHMON CS, home">
-        <strong><span id="brand-typed">ASSISH</span><span class="brand-cursor" aria-hidden="true">_</span></strong>
+        <i class="brand-symbol" aria-hidden="true"></i><strong>Assishmon C S<span>.</span></strong>
       </a>
       <nav class="nav-links" id="navigation" aria-label="Main navigation">
         <a href="#projects">Work</a>
@@ -70,6 +57,7 @@
         <a href="#contact">Contact</a>
       </nav>
       <div class="header-tools">
+        <button class="motion-toggle" type="button" hidden aria-label="Pause background animation" aria-pressed="false"><i aria-hidden="true"></i></button>
         <button class="sound-toggle js-only" type="button" aria-pressed="false" aria-label="Enable subtle interface audio" title="Toggle subtle audio"><span aria-hidden="true">♪</span></button>
         <button class="theme-toggle js-only" type="button" aria-label="Switch to dark theme"><span aria-hidden="true">◐</span></button>
         <button class="menu-toggle js-only" type="button" aria-controls="navigation" aria-expanded="false" aria-label="Open navigation"><span></span><span></span></button>
@@ -88,8 +76,8 @@
 
         <h1 id="hero-title">
           <span class="reveal-line"><span>Turning curious</span></span>
-          <span class="reveal-line"><span>ideas into <em class="serif-accent">working</em></span></span>
-          <span class="reveal-line"><span>systems.</span></span>
+          <span class="reveal-line"><span>ideas into</span></span>
+          <span class="reveal-line"><span><em class="serif-accent">working</em> systems.</span></span>
         </h1>
 
         <p class="hero-lead">I'm Assishmon C S — a Computer Science Engineering student building real-time collaborative workspaces, peer-to-peer WebRTC networks, explainable AI safeguards, and native C++17 / OpenGL ES experiences.</p>
@@ -99,15 +87,10 @@
           <a class="btn-outline" href="assets/resume.pdf" download="Assishmon_CS_Resume.pdf">Resume PDF <span aria-hidden="true">↓</span></a>
         </div>
 
-        <div class="hero-meta-strip">
-          <div><small>GitHub</small><a href="https://github.com/assishmoncs" target="_blank" rel="noopener noreferrer">@assishmoncs ↗</a></div>
-          <div><small>LinkedIn</small><a href="https://www.linkedin.com/in/assishmoncs/" target="_blank" rel="noopener noreferrer">in/assishmoncs ↗</a></div>
-          <div><small>Email</small><a href="mailto:assishmoncs@gmail.com">assishmoncs@gmail.com</a></div>
-        </div>
       </div>
 
       <div class="hero-index-bar">
-        <span>Full-Stack · Distributed Systems · Explainable AI · Native Graphics</span>
+        <span>Chennai, India</span><span class="hero-links"><a href="https://github.com/assishmoncs" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="https://www.linkedin.com/in/assishmoncs/" target="_blank" rel="noopener noreferrer">LinkedIn ↗</a><a href="mailto:assishmoncs@gmail.com">Email ↗</a></span>
         <a href="#projects">Selected Work ↓</a>
       </div>
     </section>
@@ -144,7 +127,7 @@
 
     <!-- Selected Work -->
     <section class="work section container" id="projects" aria-labelledby="work-title">
-      <div class="section-head">
+      <div class="section-head scene-heading">
         <div>
           <p class="kicker">Selected Work</p>
           <h2 id="work-title">Built to solve. <em class="serif-accent">Made to explore.</em></h2>
@@ -296,6 +279,7 @@
 
     <!-- About -->
     <section class="about section container" id="about" aria-labelledby="about-title">
+      <div class="section-head scene-heading"><div><p class="kicker">About</p><h2 id="about-title">Curiosity is the <em class="serif-accent">common thread.</em></h2></div></div>
       <div class="dossier-grid">
         <div class="portrait-column">
           <div class="portrait-stage">
@@ -313,8 +297,6 @@
         </div>
 
         <div class="dossier-copy">
-          <p class="kicker">About</p>
-          <h2 id="about-title">Curiosity is the <em class="serif-accent">common thread.</em></h2>
           <p class="dossier-lead" id="dossier-lead">I'm Assishmon C S, a Computer Science Engineering student who enjoys turning an interesting question into working software — connecting the interface people see with the distributed systems, shaders, and AI pipelines beneath it.</p>
 
           <!-- Engineering Focus Accordion -->
@@ -367,7 +349,7 @@
 
     <!-- Technical Skills -->
     <section class="skills section container" id="skills" aria-labelledby="skills-title">
-      <div class="section-head">
+      <div class="section-head scene-heading">
         <div>
           <p class="kicker">Technical Skills</p>
           <h2 id="skills-title">Skills, with something <em class="serif-accent">to show for them.</em></h2>
@@ -389,10 +371,9 @@
 
     <!-- Contact -->
     <section class="contact section container" id="contact" aria-labelledby="contact-title">
+      <div class="section-head scene-heading"><div><p class="kicker">Contact</p><h2 id="contact-title">Good things start with a <em class="serif-accent">hello.</em></h2></div></div>
       <div class="contact-spread">
         <div class="contact-copy">
-          <p class="kicker">Contact</p>
-          <h2 id="contact-title">Good things start with a <em class="serif-accent">hello.</em></h2>
           <p>Have an interesting engineering problem, an internship opportunity, or a freelance build in mind? Let's talk.</p>
 
           <div class="email-block">
