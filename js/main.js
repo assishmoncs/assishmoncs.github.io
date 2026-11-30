@@ -6,11 +6,29 @@
   const coarsePointer = matchMedia('(pointer: coarse)');
 
   function smoothScrollTo(el) {
-    el?.scrollIntoView({ behavior: reducedMotion.matches ? 'instant' : 'smooth', block: 'start' });
+    if (!el) return;
+    if (window.__lenis && !reducedMotion.matches) {
+      window.__lenis.scrollTo(el, { offset: -74, duration: 1.2 });
+    } else {
+      el.scrollIntoView({ behavior: reducedMotion.matches ? 'instant' : 'smooth', block: 'start' });
+    }
   }
 
   document.documentElement.classList.add('js');
   $('#year').textContent = new Date().getFullYear();
+
+  // Route same-page anchor links through Lenis when active
+  $$('a[href^="#"]').forEach(link => {
+    link.addEventListener('click', e => {
+      const id = link.getAttribute('href');
+      if (!id || id === '#') return;
+      const target = document.querySelector(id);
+      if (target && window.__lenis && !reducedMotion.matches) {
+        e.preventDefault();
+        smoothScrollTo(target);
+      }
+    });
+  });
 
   // --- 0. PROCEDURAL WEB AUDIO MICRO-SOUND SYNTHESIZER (Muted by Default) ---
   let soundEnabled = false;
@@ -55,31 +73,31 @@
     soundBtn.classList.toggle('is-on', soundEnabled);
     soundBtn.setAttribute('aria-label', soundEnabled ? 'Mute interface audio' : 'Enable subtle interface audio');
     if (soundEnabled) playMicroSound('morph');
-    notify(soundEnabled ? 'Architectural micro-audio enabled' : 'Interface audio muted');
+    notify(soundEnabled ? 'Interface micro-audio enabled' : 'Interface audio muted');
   });
 
-  // --- 1. THEME TOGGLE (ALABASTER LIGHT <-> MIDNIGHT BLUEPRINT DARK) ---
+  // --- 1. THEME TOGGLE (OBSIDIAN SINGULARITY DARK <-> SOLAR ALABASTER LIGHT) ---
   const themeBtn = $('.theme-toggle');
   function syncThemeUI() {
-    const isDark = document.documentElement.dataset.theme === 'dark';
-    themeBtn.setAttribute('aria-label', `Switch to ${isDark ? 'light alabaster' : 'dark blueprint'} theme`);
-    $('meta[name="theme-color"]').content = isDark ? '#090d12' : '#f5f1e8';
+    const isDark = document.documentElement.dataset.theme !== 'light';
+    themeBtn.setAttribute('aria-label', `Switch to ${isDark ? 'Solar Alabaster light' : 'Obsidian Singularity dark'} theme`);
+    $('meta[name="theme-color"]').content = isDark ? '#05070c' : '#f2eee5';
   }
   themeBtn.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem('theme', next); } catch { /* ignore */ }
     syncThemeUI();
     document.dispatchEvent(new Event('themechange'));
     playMicroSound('tick');
-    notify(`Switched to ${next === 'dark' ? 'Midnight Blueprint' : 'Alabaster Gallery'} theme`);
+    notify(`Switched to ${next === 'dark' ? 'Obsidian Singularity' : 'Solar Alabaster'} theme`);
   });
   syncThemeUI();
 
   // --- 2. MOBILE NAVIGATION & MAGNETIC BUTTONS ---
   const nav = $('#navigation');
   const menu = $('.menu-toggle');
-  const mobile = matchMedia('(max-width: 560px)');
+  const mobile = matchMedia('(max-width: 640px)');
   function setMenu(open, restore = false) {
     nav.classList.toggle('open', open);
     menu.setAttribute('aria-expanded', String(open));
@@ -111,8 +129,8 @@
     $$('.project-card').forEach(el => {
       el.addEventListener('pointermove', e => {
         const r = el.getBoundingClientRect();
-        const rx = ((e.clientY - r.top) / r.height - 0.5) * -8;
-        const ry = ((e.clientX - r.left) / r.width - 0.5) * 8;
+        const rx = ((e.clientY - r.top) / r.height - 0.5) * -7;
+        const ry = ((e.clientX - r.left) / r.width - 0.5) * 7;
         el.style.setProperty('--rx', `${rx.toFixed(2)}deg`);
         el.style.setProperty('--ry', `${ry.toFixed(2)}deg`);
       }, { passive: true });
@@ -260,7 +278,7 @@
     }
   };
 
-  // --- 5. INTERACTIVE 3D STAGE VIEWER WITH 3D FLIP TRANSITION ---
+  // --- 5. INTERACTIVE 3D STAGE VIEWER WITH PALETTE SYNC ---
   const cards = $$('.project-card');
   const stageCard = $('#spatial-stage-card');
   const dialog = $('#project-dialog');
