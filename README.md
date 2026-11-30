@@ -1,6 +1,8 @@
 # Assishmon C S — Spatial Systems & 3D Engineering Portfolio
 
-A Swiss-architectural static developer portfolio featuring a real-time Three.js Chromatic Glass Prism & 3D Gyroscope scene, GSAP ScrollTrigger 3D perspective transitions, an interactive 3D project stage viewer with live architecture simulators for all nine projects, and a warm alabaster / midnight blueprint theme switcher.
+A static engineering portfolio with a full-viewport WebGL background. Native scrolling moves the camera through folded ribbons, circuit routes, equipment frames, braided strands, exploded layers, and outgoing wavefronts. Project selection highlights corresponding switching nodes. HTML content uses CSS view timelines for perspective entrances and exits.
+
+The scene includes a pause control, reduced-motion compositions, a shaded Canvas 2D fallback, and a static poster. The site includes interactive previews for nine projects and light and dark themes.
 
 Domain: [assishmoncs.tech](https://assishmoncs.tech)
 
@@ -14,14 +16,16 @@ portfolio/
 ├── assets/
 │   ├── favicon.ico
 │   ├── profile.png
-│   └── resume.pdf
+│   ├── resume.pdf
+│   └── signal-field.webp
 ├── css/
 │   └── style.css
 ├── data/
 │   └── projects.json
 ├── js/
-│   ├── journey.js
 │   ├── main.js
+│   ├── scene-geometry.js
+│   ├── scene-renderer.js
 │   ├── scene.js
 │   └── theme.js
 └── scripts/

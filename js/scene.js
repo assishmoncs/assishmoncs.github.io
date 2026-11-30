@@ -1,154 +1,128 @@
-/* 1. 3D WebGL Preloader (Spinning Liquid-Chrome Core + Camera Zoom-Through Curtain)
-   2. Post-Intro Scroll-Driven 3D GLSL Liquid-Metal Substance (100% GPU Shaders, Zero Lag)
-      Awakens after #home and morphs continuously across scroll:
-      Projects: Molten Liquid Chrome Orb -> About: Spiked Ferrofluid Crystal -> Skills/Contact: Liquid Torus Sculpture */
 (() => {
   'use strict';
+  const g=window.portfolioGeometry;
+  const renderers=window.portfolioRenderer;
+  let canvas=document.getElementById('world-canvas');
+  const world=canvas.parentElement;
+  const toggle=document.querySelector('.motion-toggle');
+  const sections=g.chapters.map(ch=>document.querySelector(ch.anchor));
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp=v=>Math.max(0,Math.min(1,v));
+  const mix=(a,b,t)=>a+(b-a)*t;
+  let anchors=[], draw, fallback=false, frame=0, previous=0, elapsed=0, dpr=1;
+  let scroll=window.scrollY, pointerX=0, pointerY=0, lookX=0, lookY=0;
+  let paused=false, lastState=null, selectedProject=0;
 
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const coarse = matchMedia('(pointer: coarse)');
-
-  // =========================================================================
-  // PART A: 3D WEBGL LOADING SCREEN WITH CAMERA ZOOM-THROUGH TRANSITION
-  // =========================================================================
-  const preloader = document.getElementById('preloader-3d');
-  const preCanvas = document.getElementById('preloader-canvas');
-  const prePct = document.getElementById('preloader-pct');
-  const preBar = document.getElementById('preloader-bar');
-
-  function finishPreloader() {
-    if (!preloader || preloader.dataset.done) return;
-    preloader.dataset.done = 'true';
-    preloader.classList.add('is-leaving');
-    document.dispatchEvent(new Event('preloaderDone'));
-    setTimeout(() => {
-      preloader.hidden = true;
-    }, 780);
+  function matrix(yaw,pitch,roll) {
+    const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),cr=Math.cos(roll),sr=Math.sin(roll);
+    return [cr*cy-sr*sp*sy,sr*cy+cr*sp*sy,-cp*sy,-sr*cp,cr*cp,sp,
+      cr*sy+sr*sp*cy,sr*sy-cr*sp*cy,cp*cy];
   }
 
-  if (preloader) {
-    if (reduced.matches) {
-      preloader.hidden = true;
-      document.dispatchEvent(new Event('preloaderDone'));
-    } else {
-      let preRaf = 0;
-      let preRenderer = null;
-      let progress = 0;
-      let dismissed = false;
+  function measure() {
+    const max=Math.max(1,document.documentElement.scrollHeight-innerHeight);
+    anchors=sections.map((el,i)=>i===0?0:Math.min(max,el.getBoundingClientRect().top+scrollY-innerHeight*.13));
+    dpr=Math.min(window.devicePixelRatio||1,innerWidth<720?1.25:1.5);
+    if(fallback) dpr=Math.min(dpr,1.15);
+    const w=Math.round(canvas.clientWidth*dpr),h=Math.round(canvas.clientHeight*dpr);
+    if(canvas.width!==w || canvas.height!==h) { canvas.width=w; canvas.height=h; }
+    request();
+  }
 
-      const dismiss = () => {
-        if (dismissed) return;
-        dismissed = true;
-        cancelAnimationFrame(preRaf);
-        if (preRenderer) {
-          try { preRenderer.dispose(); } catch { /* ignore */ }
-        }
-        finishPreloader();
-      };
-
-      // Allow instant click/tap to skip
-      preloader.addEventListener('click', dismiss, { once: true });
-
-      if (window.THREE && preCanvas) {
-        try {
-          preRenderer = new THREE.WebGLRenderer({ canvas: preCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
-          preRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-          preRenderer.setSize(window.innerWidth, window.innerHeight, false);
-
-          const pScene = new THREE.Scene();
-          const pCam = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 50);
-          pCam.position.set(0, 0, 5.2);
-
-          pScene.add(new THREE.AmbientLight(0xffffff, 0.8));
-          const pLight1 = new THREE.DirectionalLight(0xff451a, 2.2);
-          pLight1.position.set(4, 4, 4);
-          pScene.add(pLight1);
-          const pLight2 = new THREE.DirectionalLight(0x1c4ed8, 2.0);
-          pLight2.position.set(-4, -3, 3);
-          pScene.add(pLight2);
-
-          const pGroup = new THREE.Group();
-          pScene.add(pGroup);
-
-          const coreGeo = new THREE.OctahedronGeometry(0.92, 2);
-          const coreMat = new THREE.MeshStandardMaterial({
-            color: 0xeae5dc,
-            metalness: 0.88,
-            roughness: 0.14,
-            flatShading: true
-          });
-          const core = new THREE.Mesh(coreGeo, coreMat);
-          pGroup.add(core);
-
-          const wire = new THREE.LineSegments(
-            new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(1.32, 1)),
-            new THREE.LineBasicMaterial({ color: 0xff451a, transparent: true, opacity: 0.72 })
-          );
-          pGroup.add(wire);
-
-          const r1 = new THREE.Mesh(
-            new THREE.TorusGeometry(1.58, 0.024, 16, 96),
-            new THREE.MeshStandardMaterial({ color: 0x1c4ed8, metalness: 0.7, roughness: 0.2 })
-          );
-          const r2 = new THREE.Mesh(
-            new THREE.TorusGeometry(1.88, 0.016, 16, 96),
-            new THREE.MeshStandardMaterial({ color: 0xff451a, metalness: 0.6, roughness: 0.25 })
-          );
-          pGroup.add(r1, r2);
-
-          const startTime = performance.now();
-          const duration = 1150; // Crisp 1.15s 3D assembly + zoom-through
-
-          const tickPre = now => {
-            if (dismissed) return;
-            const elapsed = now - startTime;
-            progress = Math.min(1, elapsed / duration);
-            const eased = 1 - Math.pow(1 - progress, 3);
-
-            if (prePct) prePct.textContent = `${String(Math.round(eased * 100)).padStart(2, '0')}%`;
-            if (preBar) preBar.style.transform = `scaleX(${eased.toFixed(4)})`;
-
-            core.rotation.y = elapsed * 0.0024;
-            core.rotation.x = elapsed * 0.0014;
-            wire.rotation.y = -elapsed * 0.0016;
-            r1.rotation.x = Math.PI * 0.35 + elapsed * 0.002;
-            r1.rotation.y = elapsed * 0.0012;
-            r2.rotation.y = -elapsed * 0.0022;
-            r2.rotation.z = elapsed * 0.0015;
-
-            // Dramatic 3D camera zoom-through in final 20%
-            if (progress > 0.8) {
-              const zoomT = (progress - 0.8) / 0.2;
-              pCam.position.z = 5.2 - zoomT * zoomT * 3.8;
-              pGroup.scale.setScalar(1 + zoomT * 0.45);
-            }
-
-            preRenderer.render(pScene, pCam);
-
-            if (progress < 1) {
-              preRaf = requestAnimationFrame(tickPre);
-            } else {
-              dismiss();
-            }
-          };
-          preRaf = requestAnimationFrame(tickPre);
-        } catch {
-          setTimeout(dismiss, 450);
-        }
-      } else {
-        // Offline fast fallback
-        const start = performance.now();
-        const tickFallback = now => {
-          if (dismissed) return;
-          const p = Math.min(1, (now - start) / 650);
-          if (prePct) prePct.textContent = `${String(Math.round(p * 100)).padStart(2, '0')}%`;
-          if (preBar) preBar.style.transform = `scaleX(${p.toFixed(4)})`;
-          if (p < 1) preRaf = requestAnimationFrame(tickFallback);
-          else dismiss();
-        };
-        preRaf = requestAnimationFrame(tickFallback);
-      }
+  function compose() {
+    let a=0;
+    while(a<anchors.length-1 && scroll>=anchors[a+1]) a++;
+    let b=Math.min(a+1,anchors.length-1);
+    const remaining=anchors[b]-scroll;
+    const range=Math.min(innerHeight*1.22,anchors[b]-anchors[a]);
+    let t=range>0?clamp(1-remaining/range):0;
+    if(reduced.matches) { a=t>.5?b:a; b=a; t=0; }
+    const from=g.chapters[a],to=g.chapters[b];
+    const ease=t*t*(3-2*t), arc=Math.sin(Math.PI*ease);
+    const local=reduced.matches?0:(scroll-anchors[a])/innerHeight;
+    const end=b===a?document.documentElement.scrollHeight-innerHeight:anchors[b];
+    const duration=(end-anchors[a])/innerHeight;
+    // The camera's within-section orbit eases back to the next chapter's exact pose.
+    const dolly=Math.sin(Math.PI*clamp(local/Math.max(.1,duration)));
+    const bank=reduced.matches?0:Math.tanh((scrollY-scroll)/innerHeight*2.4);
+    const time=reduced.matches?0:elapsed;
+    const yaw=mix(from.yaw,to.yaw,ease)+dolly*.70+arc*.54+Math.sin(time*.19)*.17+lookX*.13;
+    const pitch=mix(from.pitch,to.pitch,ease)+dolly*.18+Math.sin(time*.23)*.07+lookY*.10;
+    const roll=mix(from.roll,to.roll,ease)+arc*.24+bank*.12+Math.sin(time*.18)*.065;
+    const mobile=innerWidth<760;
+    const distance=mix(from.distance,to.distance,ease)-arc*1.85-dolly*.45-Math.abs(bank)*.55+(mobile?2.75:0);
+    let x=mix(from.origin,to.origin,ease)+Math.sin(time*.13)*.018;
+    let y=-.015+.11*dolly;
+    if(mobile) {
+      x=.30+.12*Math.sin(ease*Math.PI);
+      y=a===0?mix(.51,.34,ease):.34;
     }
+    return {a,b,t,matrix:matrix(yaw,pitch,roll),aspect:canvas.width/Math.max(1,canvas.height),
+      distance,x,y,time,travel:reduced.matches?0:scroll/innerHeight,
+      dark:document.documentElement.dataset.theme==='dark'?1:0,dpr,selectedProject};
   }
 
+  function tick(now) {
+    frame=0;
+    if(document.hidden || !draw) return;
+    const dt=previous?Math.min((now-previous)/1000,.12):0;
+    // Limit the CPU fallback, while retaining exact scroll destinations.
+    if(fallback && !paused && !reduced.matches && previous && dt<1/30) { request(); return; }
+    previous=now;
+    if(!paused && !reduced.matches) elapsed+=dt;
+    const follow=1-Math.exp(-dt*13);
+    scroll=previous && !reduced.matches?mix(scroll,scrollY,follow):scrollY;
+    if(Math.abs(scroll-scrollY)<.3) scroll=scrollY;
+    lookX=reduced.matches?0:mix(lookX,pointerX,follow);
+    lookY=reduced.matches?0:mix(lookY,pointerY,follow);
+    const state=paused && lastState?{...lastState,aspect:canvas.width/Math.max(1,canvas.height),
+      dark:document.documentElement.dataset.theme==='dark'?1:0,dpr}:compose();
+    draw(state);
+    lastState=state;
+    world.classList.add('is-live');
+    if(!paused && !reduced.matches) request();
+  }
+  function request() {
+    if(!frame && !document.hidden && draw) frame=requestAnimationFrame(tick);
+  }
+  function syncToggle() {
+    toggle.hidden=reduced.matches || !draw;
+    toggle.setAttribute('aria-pressed',String(paused));
+    toggle.setAttribute('aria-label',paused?'Resume background animation':'Pause background animation');
+    toggle.title=toggle.getAttribute('aria-label');
+    document.documentElement.classList.toggle('motion-paused',paused);
+  }
+  function useFallback() {
+    canvas.replaceWith(canvas=canvas.cloneNode(false));
+    fallback=true;
+    draw=renderers.canvasScene(canvas);
+    syncToggle(); measure();
+  }
+  try { draw=renderers.webGL(canvas); } catch(error) { console.warn('3D renderer unavailable:',error); }
+  if(!draw) useFallback();
+  else canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();useFallback();},{once:true});
+  if(!draw) return;
+  toggle.addEventListener('click',()=>{paused=!paused;previous=0;syncToggle();request();});
+  window.addEventListener('pointermove',e=>{
+    if(e.pointerType!=='mouse') return;
+    pointerX=e.clientX/innerWidth*2-1; pointerY=e.clientY/innerHeight*2-1;
+  },{passive:true});
+  document.addEventListener('pointerleave',()=>{pointerX=pointerY=0;});
+  window.addEventListener('scroll',request,{passive:true});
+  window.addEventListener('resize',measure);
+  window.addEventListener('pageshow',()=>{scroll=scrollY;measure();});
+  document.addEventListener('projectfilterchange',measure);
+  document.addEventListener('projectscenechange',e=>{selectedProject=e.detail;request();});
+  document.addEventListener('themechange',request);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden) {cancelAnimationFrame(frame);frame=0;previous=0;}
+    else request();
+  });
+  reduced.addEventListener('change',()=>{paused=false;previous=0;scroll=scrollY;syncToggle();request();});
+  if('ResizeObserver' in window) {
+    const observer=new ResizeObserver(measure);
+    sections.forEach(el=>observer.observe(el));
+    observer.observe(document.body);
+  }
+  measure();syncToggle();
 })();
