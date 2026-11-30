@@ -25,7 +25,31 @@ import * as THREE from 'three';
   ];
   let activeProjectIndex = 0;
 
-  // --- 1. LENIS SMOOTH SCROLL + GSAP SCROLLTRIGGER SYNC ---
+  // Deterministic pseudo-random helper for clean, repeatable architectural geometry
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rand = mulberry32(20261130);
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp01((x - e0) / Math.max(0.0001, e1 - e0));
+    return t * t * (3 - 2 * t);
+  };
+  const easeOutBack = (t) => {
+    const c1 = 1.35;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  };
+
+  // --- 1. LENIS + GSAP SCROLLTRIGGER SETUP ---
   let lenis = null;
   let scrollVelocity = 0;
   let smoothVelocity = 0;
@@ -44,22 +68,10 @@ import * as THREE from 'three';
       touchMultiplier: 1.35,
     });
     window.__lenis = lenis;
-
     lenis.on('scroll', (e) => {
       scrollVelocity = e.velocity || 0;
       if (hasScrollTrigger) window.ScrollTrigger.update();
     });
-
-    if (hasGSAP) {
-      window.gsap.ticker.add((time) => lenis.raf(time * 1000));
-      window.gsap.ticker.lagSmoothing(0);
-    } else {
-      const rafLenis = (t) => {
-        lenis.raf(t);
-        requestAnimationFrame(rafLenis);
-      };
-      requestAnimationFrame(rafLenis);
-    }
   }
 
   // --- 2. THREE.JS RENDERER, SCENE, CAMERA ---
@@ -79,148 +91,279 @@ import * as THREE from 'three';
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile() ? 1.5 : 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = isDarkTheme() ? 1.15 : 1.02;
+  renderer.toneMappingExposure = isDarkTheme() ? 1.15 : 1.04;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
   const darkBg = new THREE.Color(0x05070c);
   const lightBg = new THREE.Color(0xf4efe6);
   scene.background = isDarkTheme() ? darkBg.clone() : lightBg.clone();
-  scene.fog = new THREE.FogExp2(scene.background.getHex(), isDarkTheme() ? 0.022 : 0.015);
+  scene.fog = new THREE.FogExp2(scene.background.getHex(), isDarkTheme() ? 0.02 : 0.014);
 
   const camera = new THREE.PerspectiveCamera(
-    54,
+    48,
     window.innerWidth / Math.max(1, window.innerHeight),
     0.1,
     240
   );
-  camera.position.set(0, 0.3, 12.5);
+  camera.position.set(0.8, 3.6, 15.5);
 
-  // --- 3. SHARED GLSL PARAMETRIC MORPH ENGINE (5 DISTINCT 3D SCULPTURES) ---
-  // Shape 0 (Hero):     Braided 3D Torus Knot (p=2, q=3)
-  // Shape 1 (Projects): Twisted Möbius Architectural Ribbon
-  // Shape 2 (About):    Interlocking Double-Helix Hyperboloid Column
-  // Shape 3 (Skills):   Faceted 3D Superformula Star Crystal
-  // Shape 4 (Contact):  Lissajous Harmonic Astrolabe Ring
-  const PARAMETRIC_GLSL = /* glsl */ `
-    const float PI = 3.14159265359;
-    const float TAU = 6.28318530718;
+  const initPal = PROJECT_PALETTES[0];
+  const sharedUniforms = {
+    uTime: { value: 0 },
+    uVelocity: { value: 0 },
+    uBuild: { value: 0.06 },
+    uLightMode: { value: isDarkTheme() ? 0.0 : 1.0 },
+    uAccentA: { value: new THREE.Color(isDarkTheme() ? initPal[0] : initPal[2]) },
+    uAccentB: { value: new THREE.Color(isDarkTheme() ? initPal[1] : initPal[3]) },
+  };
 
-    // 0: Sculpted Torus Knot (p=2, q=3)
-    vec3 shapeTorusKnot(vec2 uv, float t) {
-      float u = uv.x * TAU;
-      float v = uv.y * TAU;
-      float p = 2.0;
-      float q = 3.0;
-      float r = 1.65 + 0.62 * cos(q * u);
-      vec3 center = vec3(
-        r * cos(p * u),
-        r * sin(p * u),
-        0.95 * sin(q * u)
-      );
-      // Tangent frame
-      float eps = 0.01;
-      float r2 = 1.65 + 0.62 * cos(q * (u + eps));
-      vec3 nextC = vec3(
-        r2 * cos(p * (u + eps)),
-        r2 * sin(p * (u + eps)),
-        0.95 * sin(q * (u + eps))
-      );
-      vec3 T = normalize(nextC - center);
-      vec3 N = normalize(center);
-      vec3 B = normalize(cross(T, N));
-      N = normalize(cross(B, T));
-      float tubeR = 0.44 + 0.08 * sin(u * 6.0 + t * 1.4);
-      return center + (N * cos(v) + B * sin(v)) * tubeR;
-    }
+  // --- 3. ARCHITECTURAL LIGHTING RIG (DUAL DARK/LIGHT STUDIO) ---
+  const hemiLight = new THREE.HemisphereLight(
+    isDarkTheme() ? 0x6ba6ff : 0xffffff,
+    isDarkTheme() ? 0x0b101d : 0xd8cfc0,
+    isDarkTheme() ? 0.65 : 1.25
+  );
+  scene.add(hemiLight);
 
-    // 1: Twisted Möbius Architectural Ribbon
-    vec3 shapeMobius(vec2 uv, float t) {
-      float u = uv.x * TAU;
-      float w = (uv.y - 0.5) * 2.15;
-      float twist = u * 1.5 + t * 0.25;
-      float rad = 2.35 + w * cos(twist);
-      float thickness = 0.14 * sin(uv.y * TAU * 2.0);
-      return vec3(
-        rad * cos(u),
-        w * sin(twist) * 1.55 + thickness,
-        rad * sin(u)
-      );
-    }
+  const sunLight = new THREE.DirectionalLight(isDarkTheme() ? 0xdbeafe : 0xfff8ee, isDarkTheme() ? 1.35 : 1.75);
+  sunLight.position.set(16, 26, 18);
+  scene.add(sunLight);
 
-    // 2: Interlocking Double-Helix Hyperboloid Lattice
-    vec3 shapeHelix(vec2 uv, float t) {
-      float u = (uv.x - 0.5) * 2.0; // -1..1 height
-      float v = uv.y * TAU;
-      float y = u * 3.15;
-      float twist = u * 5.2 + t * 0.45;
-      float waist = 1.15 + 1.15 * u * u;
-      float lobe = 1.0 + 0.36 * cos(v * 3.0 + twist);
-      float r = waist * lobe;
-      return vec3(
-        r * cos(v + twist),
-        y,
-        r * sin(v + twist)
-      );
-    }
+  const fillLight = new THREE.DirectionalLight(isDarkTheme() ? initPal[0] : initPal[2], isDarkTheme() ? 0.9 : 0.65);
+  fillLight.position.set(-18, 12, -10);
+  scene.add(fillLight);
 
-    // 3: 3D Superformula Crystalline Star
-    float superR(float theta, float m, float n1, float n2, float n3) {
-      float a = pow(abs(cos(m * theta * 0.25)), n2);
-      float b = pow(abs(sin(m * theta * 0.25)), n3);
-      return pow(max(a + b, 0.0001), -1.0 / n1);
-    }
-    vec3 shapeCrystal(vec2 uv, float t) {
-      float theta = (uv.x - 0.5) * TAU;
-      float phi = (uv.y - 0.5) * PI;
-      float pulse = 0.18 * sin(t * 1.1);
-      float r1 = superR(theta, 6.0, 0.55 + pulse, 1.7, 1.7);
-      float r2 = superR(phi, 4.0, 0.65, 1.6, 1.6);
-      float scale = 2.15;
-      return vec3(
-        scale * r1 * cos(theta) * r2 * cos(phi),
-        scale * r2 * sin(phi),
-        scale * r1 * sin(theta) * r2 * cos(phi)
-      );
-    }
+  const accentPoint = new THREE.PointLight(isDarkTheme() ? initPal[1] : initPal[3], 34, 42);
+  accentPoint.position.set(4, 9, 6);
+  scene.add(accentPoint);
 
-    // 4: Lissajous Harmonic Astrolabe Ring
-    vec3 shapeAstrolabe(vec2 uv, float t) {
-      float u = uv.x * TAU;
-      float v = uv.y * TAU;
-      vec3 spine = vec3(
-        2.35 * sin(u + t * 0.18),
-        1.75 * sin(2.0 * u),
-        1.95 * cos(3.0 * u - t * 0.12)
-      );
-      float eps = 0.01;
-      vec3 nextS = vec3(
-        2.35 * sin((u + eps) + t * 0.18),
-        1.75 * sin(2.0 * (u + eps)),
-        1.95 * cos(3.0 * (u + eps) - t * 0.12)
-      );
-      vec3 T = normalize(nextS - spine);
-      vec3 up = abs(T.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-      vec3 N = normalize(cross(T, up));
-      vec3 B = normalize(cross(T, N));
-      float r = 0.34 + 0.06 * cos(u * 8.0 - t * 1.6);
-      return spine + (N * cos(v) + B * sin(v)) * r;
-    }
+  // --- 4. ARCHITECTURAL MATERIALS (THEME-REACTIVE) ---
+  const concreteMat = new THREE.MeshStandardMaterial({
+    color: isDarkTheme() ? 0x111927 : 0xeae4d8,
+    metalness: isDarkTheme() ? 0.45 : 0.08,
+    roughness: isDarkTheme() ? 0.42 : 0.68,
+  });
 
-    vec3 evalMorphShape(vec2 uv, float morphIdx, float t) {
-      float idx = clamp(morphIdx, 0.0, 4.0);
-      if (idx < 1.0) {
-        return mix(shapeTorusKnot(uv, t), shapeMobius(uv, t), smoothstep(0.0, 1.0, idx));
-      } else if (idx < 2.0) {
-        return mix(shapeMobius(uv, t), shapeHelix(uv, t), smoothstep(0.0, 1.0, idx - 1.0));
-      } else if (idx < 3.0) {
-        return mix(shapeHelix(uv, t), shapeCrystal(uv, t), smoothstep(0.0, 1.0, idx - 2.0));
-      } else {
-        return mix(shapeCrystal(uv, t), shapeAstrolabe(uv, t), smoothstep(0.0, 1.0, idx - 3.0));
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: isDarkTheme() ? 0x243248 : 0x334155,
+    metalness: 0.78,
+    roughness: 0.28,
+  });
+
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: isDarkTheme() ? 0x0b1b2e : 0x1e40af,
+    emissive: new THREE.Color(isDarkTheme() ? initPal[0] : initPal[2]),
+    emissiveIntensity: isDarkTheme() ? 0.28 : 0.08,
+    metalness: 0.25,
+    roughness: 0.14,
+    transparent: true,
+    opacity: isDarkTheme() ? 0.76 : 0.56,
+  });
+
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: isDarkTheme() ? initPal[0] : initPal[2],
+    emissive: new THREE.Color(isDarkTheme() ? initPal[0] : initPal[2]),
+    emissiveIntensity: isDarkTheme() ? 1.15 : 0.35,
+    metalness: 0.4,
+    roughness: 0.25,
+  });
+
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: isDarkTheme() ? initPal[1] : initPal[3],
+    emissive: new THREE.Color(isDarkTheme() ? initPal[1] : initPal[3]),
+    emissiveIntensity: isDarkTheme() ? 1.6 : 0.55,
+    metalness: 0.2,
+    roughness: 0.2,
+  });
+
+  const cityMat = new THREE.MeshStandardMaterial({
+    color: isDarkTheme() ? 0x0d1522 : 0xdfd8ca,
+    metalness: isDarkTheme() ? 0.38 : 0.06,
+    roughness: isDarkTheme() ? 0.5 : 0.74,
+  });
+
+  const blueprintLineMat = new THREE.LineBasicMaterial({
+    color: isDarkTheme() ? initPal[0] : initPal[2],
+    transparent: true,
+    opacity: isDarkTheme() ? 0.34 : 0.28,
+  });
+
+  // --- 5. PROCEDURAL 3D ARCHITECTURAL BUILDING DEVELOPMENT ---
+  // Root architectural site positioned cleanly on the right in hero, orbiting as user scrolls
+  const siteGroup = new THREE.Group();
+  siteGroup.position.set(isMobile() ? 0 : 3.2, -3.4, 0);
+  scene.add(siteGroup);
+
+  const dummy = new THREE.Object3D();
+
+  // 5A. Minimal Architectural Foundation Plinth & Blueprint Survey Grid (Visible on Page 1!)
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.38, 5.6), concreteMat);
+  plinth.position.y = 0.19;
+  siteGroup.add(plinth);
+
+  const plinthTrim = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(5.85, 0.42, 5.85)),
+    blueprintLineMat
+  );
+  plinthTrim.position.y = 0.21;
+  siteGroup.add(plinthTrim);
+
+  // Subtle architectural survey rings around foundation
+  const surveyRing = new THREE.Mesh(
+    new THREE.RingGeometry(3.9, 4.02, 64),
+    new THREE.MeshBasicMaterial({
+      color: isDarkTheme() ? initPal[0] : initPal[2],
+      transparent: true,
+      opacity: 0.32,
+      side: THREE.DoubleSide,
+    })
+  );
+  surveyRing.rotation.x = -Math.PI / 2;
+  surveyRing.position.y = 0.04;
+  siteGroup.add(surveyRing);
+
+  // 5B. Central Structural Core Shaft (Extrudes continuously upward with scroll)
+  const MAX_FLOORS = 22;
+  const FLOOR_H = 0.46;
+  const TOWER_H = MAX_FLOORS * FLOOR_H; // ~10.12 units tall
+
+  const coreShaft = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1, 1.45), concreteMat);
+  coreShaft.position.y = 0.38;
+  siteGroup.add(coreShaft);
+
+  // Blueprint ghost outline of the tower (fades in gently early, gives architectural drafting feel)
+  const ghostWire = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(3.75, TOWER_H, 3.75)),
+    new THREE.LineBasicMaterial({
+      color: isDarkTheme() ? initPal[0] : initPal[2],
+      transparent: true,
+      opacity: 0.16,
+    })
+  );
+  ghostWire.position.y = 0.38 + TOWER_H * 0.5;
+  siteGroup.add(ghostWire);
+
+  // 5C. 16 Perimeter Structural Steel Columns (Rise ahead of the floor slabs)
+  const columnCoords = [];
+  const colPositions = [-1.75, -0.62, 0.62, 1.75];
+  for (const cx of colPositions) {
+    for (const cz of colPositions) {
+      if (Math.abs(cx) > 1.0 || Math.abs(cz) > 1.0) {
+        columnCoords.push({
+          x: cx,
+          z: cz,
+          delay: (Math.abs(cx) + Math.abs(cz)) * 0.018,
+          isCorner: Math.abs(cx) > 1.0 && Math.abs(cz) > 1.0,
+        });
       }
     }
-  `;
+  }
+  const colMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.11, 1, 0.11),
+    steelMat,
+    columnCoords.length
+  );
+  siteGroup.add(colMesh);
 
+  // 5D. 22 Cantilevered Architectural Floor Slabs + Glowing Edge Trim Bands
+  const slabMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.11, 1), concreteMat, MAX_FLOORS);
+  const slabTrimMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.032, 1), trimMat, MAX_FLOORS);
+  const floorMeta = [];
+  for (let i = 0; i < MAX_FLOORS; i++) {
+    // Architectural setback tapering as the skyscraper climbs higher
+    const tier = i < 8 ? 0 : i < 15 ? 1 : 2;
+    const baseW = tier === 0 ? 3.85 : tier === 1 ? 3.25 : 2.55;
+    const baseD = tier === 0 ? 3.85 : tier === 1 ? 3.15 : 2.55;
+    // Slight architectural cantilever rhythm every 4th floor
+    const cantilever = i % 4 === 0 && i > 0 ? 0.35 : 0.0;
+    floorMeta.push({
+      index: i,
+      y: 0.44 + i * FLOOR_H,
+      w: baseW + cantilever,
+      d: baseD + (i % 4 === 2 ? 0.25 : 0),
+      startP: 0.04 + (i / MAX_FLOORS) * 0.68,
+      endP: 0.14 + (i / MAX_FLOORS) * 0.68,
+      twist: tier === 2 ? 0.12 : 0,
+    });
+  }
+  siteGroup.add(slabMesh);
+  siteGroup.add(slabTrimMesh);
+
+  // 5E. Architectural Glass Curtain-Wall Facade Modules (Materialize floor-by-floor behind slabs)
+  const facadeMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, FLOOR_H - 0.11, 1), glassMat, MAX_FLOORS);
+  siteGroup.add(facadeMesh);
+
+  // 5F. 4 Flanking Mid-Rise Architectural Wings + Illuminated Skybridges
+  const wingConfigs = [
+    { x: -3.55, z: 0.65, w: 1.95, d: 2.2, maxH: 5.4, startP: 0.24, endP: 0.64, bridgeY: 2.9, bx: -2.25, bz: 0.65, bw: 1.3, bd: 0.55 },
+    { x: 3.55, z: -0.55, w: 2.1, d: 1.95, maxH: 6.2, startP: 0.30, endP: 0.70, bridgeY: 3.8, bx: 2.25, bz: -0.55, bw: 1.3, bd: 0.55 },
+    { x: 0.55, z: -3.55, w: 2.2, d: 1.85, maxH: 4.9, startP: 0.36, endP: 0.74, bridgeY: 2.5, bx: 0.55, bz: -2.25, bw: 0.55, bd: 1.3 },
+    { x: -0.65, z: 3.45, w: 1.8, d: 1.7, maxH: 4.1, startP: 0.42, endP: 0.78, bridgeY: 2.1, bx: -0.65, bz: 2.2, bw: 0.55, bd: 1.2 },
+  ];
+  const wingMeshes = wingConfigs.map((cfg) => {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(cfg.w, 1, cfg.d), concreteMat);
+    const skin = new THREE.Mesh(new THREE.BoxGeometry(cfg.w * 0.94, 1, cfg.d * 0.94), glassMat);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(cfg.w * 1.04, 0.08, cfg.d * 1.04), trimMat);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(cfg.bw, 0.28, cfg.bd), glassMat);
+    const bridgeRail = new THREE.Mesh(new THREE.BoxGeometry(cfg.bw, 0.05, cfg.bd * 1.15), trimMat);
+    g.add(body, skin, cap);
+    g.position.set(cfg.x, 0.38, cfg.z);
+    siteGroup.add(g);
+
+    bridge.position.set(cfg.bx, cfg.bridgeY, cfg.bz);
+    bridgeRail.position.set(cfg.bx, cfg.bridgeY - 0.16, cfg.bz);
+    siteGroup.add(bridge, bridgeRail);
+
+    return { cfg, group: g, body, skin, cap, bridge, bridgeRail };
+  });
+
+  // 5G. Terraced Observation Crown, Halo Ring & Twin Communication Spires (Develops at 68%-96%)
+  const crownGroup = new THREE.Group();
+  crownGroup.position.y = 0.44 + TOWER_H;
+  siteGroup.add(crownGroup);
+
+  const crownDeck = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.85, 0.32, 6), concreteMat);
+  crownDeck.position.y = 0.16;
+  const crownHalo = new THREE.Mesh(new THREE.TorusGeometry(2.05, 0.045, 12, 64), trimMat);
+  crownHalo.rotation.x = Math.PI / 2;
+  crownHalo.position.y = 0.45;
+  const spireMain = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.16, 3.1, 8), steelMat);
+  spireMain.position.set(0.28, 1.7, 0);
+  const spireSub = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.11, 2.2, 8), steelMat);
+  spireSub.position.set(-0.34, 1.25, 0.22);
+  const beaconOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 1), beaconMat);
+  beaconOrb.position.set(0.28, 3.35, 0);
+  crownGroup.add(crownDeck, crownHalo, spireMain, spireSub, beaconOrb);
+
+  // 5H. 44 Surrounding Skyline District Towers (Rise in waves during Skills & Contact chapters)
+  const CITY_COUNT = isMobile() ? 26 : 44;
+  const cityMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), cityMat, CITY_COUNT);
+  const cityCapMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.06, 1), trimMat, CITY_COUNT);
+  const cityData = [];
+  for (let i = 0; i < CITY_COUNT; i++) {
+    const angle = (i / CITY_COUNT) * Math.PI * 2 + (rand() - 0.5) * 0.22;
+    const dist = 6.2 + rand() * 11.5;
+    const w = 0.85 + rand() * 1.45;
+    const d = 0.85 + rand() * 1.45;
+    const maxH = 1.2 + rand() * 5.2 * (1 - (dist - 6.2) / 16);
+    const startP = 0.36 + ((dist - 6.2) / 11.5) * 0.34;
+    cityData.push({
+      x: Math.cos(angle) * dist,
+      z: Math.sin(angle) * dist,
+      w,
+      d,
+      maxH: Math.max(0.9, maxH),
+      startP,
+      endP: Math.min(0.98, startP + 0.26),
+      rotY: (Math.floor(rand() * 4) * Math.PI) / 4,
+    });
+  }
+  siteGroup.add(cityMesh);
+  siteGroup.add(cityCapMesh);
+
+  // --- 6. ARCHITECTURAL GROUND TOPOGRAPHY & SUBTLE HORIZON RINGS ---
   const SIMPLEX_GLSL = /* glsl */ `
     vec4 permute(vec4 x){return mod(((x*34.0)+1.0)*x, 289.0);}
     vec4 taylorInvSqrt(vec4 r){return 1.79284291400159 - 0.85373472095314 * r;}
@@ -268,267 +411,6 @@ import * as THREE from 'three';
     }
   `;
 
-  const initPal = PROJECT_PALETTES[0];
-  const sharedUniforms = {
-    uTime: { value: 0 },
-    uVelocity: { value: 0 },
-    uShapeProgress: { value: 0.0 },
-    uLightMode: { value: isDarkTheme() ? 0.0 : 1.0 },
-    uPointer: { value: new THREE.Vector2(0, 0) },
-    uAccentA: { value: new THREE.Color(isDarkTheme() ? initPal[0] : initPal[2]) },
-    uAccentB: { value: new THREE.Color(isDarkTheme() ? initPal[1] : initPal[3]) },
-  };
-
-  // --- 4. LAYER 1: MORPHING PARAMETRIC SCULPTURE (SOLID + ARCHITECTURAL WIREFRAME) ---
-  const coreGroup = new THREE.Group();
-  coreGroup.position.set(isMobile() ? 0 : 2.9, 0.1, 0);
-  scene.add(coreGroup);
-
-  const segU = isMobile() ? 96 : 160;
-  const segV = isMobile() ? 32 : 48;
-  const morphGeo = new THREE.PlaneGeometry(1, 1, segU, segV);
-
-  const morphSolidMat = new THREE.ShaderMaterial({
-    uniforms: sharedUniforms,
-    side: THREE.DoubleSide,
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uVelocity;
-      uniform float uShapeProgress;
-      uniform vec2 uPointer;
-      varying vec3 vNormal;
-      varying vec3 vWorldPos;
-      varying vec2 vUv;
-      varying float vTransition;
-      ${PARAMETRIC_GLSL}
-
-      void main() {
-        vUv = uv;
-        float eps = 0.004;
-        vec3 p = evalMorphShape(uv, uShapeProgress, uTime);
-        vec3 pu = evalMorphShape(uv + vec2(eps, 0.0), uShapeProgress, uTime);
-        vec3 pv = evalMorphShape(uv + vec2(0.0, eps), uShapeProgress, uTime);
-        vec3 n = normalize(cross(pu - p, pv - p));
-
-        // Subtle kinetic ripple during fast scroll or morph transition
-        float trans = sin(fract(uShapeProgress) * PI);
-        vTransition = trans;
-        float ripple = sin(uv.x * 24.0 + uTime * 2.2) * (0.04 + trans * 0.09 + clamp(abs(uVelocity) * 0.004, 0.0, 0.14));
-        p += n * ripple;
-
-        // Subtle pointer attraction
-        p += vec3(uPointer.x * 0.18, uPointer.y * 0.18, 0.0) * smoothstep(0.0, 1.0, length(p) * 0.25);
-
-        vec4 worldPos = modelMatrix * vec4(p, 1.0);
-        vWorldPos = worldPos.xyz;
-        vNormal = normalize(normalMatrix * n);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uLightMode;
-      uniform vec3 uAccentA;
-      uniform vec3 uAccentB;
-      varying vec3 vNormal;
-      varying vec3 vWorldPos;
-      varying vec2 vUv;
-      varying float vTransition;
-
-      void main() {
-        vec3 N = normalize(vNormal);
-        if (!gl_FrontFacing) N = -N;
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float ndotv = max(dot(N, V), 0.0);
-        float fresnel = pow(1.0 - ndotv, 2.6);
-
-        vec3 L1 = normalize(vec3(6.0, 8.0, 9.0));
-        vec3 L2 = normalize(vec3(-7.0, -4.0, 5.0));
-        float diff1 = max(dot(N, L1), 0.0);
-        float diff2 = max(dot(N, L2), 0.0);
-        float spec1 = pow(max(dot(reflect(-L1, N), V), 0.0), 46.0);
-        float spec2 = pow(max(dot(reflect(-L2, N), V), 0.0), 22.0);
-
-        // Micro-ribbed architectural surface sheen
-        float ribs = 0.5 + 0.5 * sin(vUv.x * 110.0 + uTime * 0.8);
-        vec3 gradient = mix(uAccentA, uAccentB, clamp(vUv.x * 0.75 + sin(vUv.y * 6.283 + uTime * 0.5) * 0.25, 0.0, 1.0));
-
-        // DARK MODE: Obsidian liquid-titanium with vibrant neon Fresnel & veins
-        vec3 darkCol = vec3(0.035, 0.052, 0.092)
-                     + gradient * (diff1 * 0.52 + ribs * 0.09 + vTransition * 0.22)
-                     + uAccentB * (diff2 * 0.30)
-                     + gradient * fresnel * 1.45
-                     + vec3(1.0) * (spec1 * 0.85 + spec2 * 0.35);
-
-        // LIGHT MODE: Sculpted gallery ceramic & brushed cobalt-bronze with crisp studio contrast
-        vec3 lightBase = mix(vec3(0.95, 0.93, 0.89), vec3(0.76, 0.79, 0.84), 1.0 - diff1);
-        vec3 lightCol = lightBase * (0.48 + 0.52 * diff1)
-                      + gradient * (0.28 + diff2 * 0.24 + ribs * 0.06)
-                      + mix(uAccentA, vec3(0.08, 0.11, 0.18), 0.35) * fresnel * 0.85
-                      + vec3(1.0) * (spec1 * 0.72);
-        // Subtle ambient occlusion darkening in crevices for crisp light-mode form
-        lightCol *= mix(0.84, 1.04, smoothstep(0.0, 0.85, ndotv));
-
-        vec3 finalCol = mix(darkCol, lightCol, uLightMode);
-        gl_FragColor = vec4(finalCol, 1.0);
-      }
-    `,
-  });
-  const morphMesh = new THREE.Mesh(morphGeo, morphSolidMat);
-  coreGroup.add(morphMesh);
-
-  // Subtle architectural contour wireframe overlay synced to the exact same morph
-  const morphWireMat = new THREE.ShaderMaterial({
-    uniforms: sharedUniforms,
-    wireframe: true,
-    transparent: true,
-    depthWrite: false,
-    vertexShader: morphSolidMat.vertexShader,
-    fragmentShader: /* glsl */ `
-      uniform float uLightMode;
-      uniform vec3 uAccentA;
-      uniform vec3 uAccentB;
-      varying vec2 vUv;
-      void main() {
-        vec3 col = mix(uAccentA, uAccentB, vUv.x);
-        col = mix(col, vec3(0.09, 0.13, 0.22), uLightMode * 0.45);
-        gl_FragColor = vec4(col, mix(0.18, 0.14, uLightMode));
-      }
-    `,
-  });
-  const morphWireMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 44, 16), morphWireMat);
-  morphWireMesh.scale.setScalar(1.015);
-  coreGroup.add(morphWireMesh);
-
-  // --- 5. LAYER 2: 6,500-PARTICLE SURFACE AURA THAT MORPHS & EXPLODES WITH SCROLL VELOCITY ---
-  const AURA_COUNT = isMobile() ? 2600 : 6500;
-  const auraUvs = new Float32Array(AURA_COUNT * 2);
-  const auraSeeds = new Float32Array(AURA_COUNT * 3);
-  const auraDummyPos = new Float32Array(AURA_COUNT * 3);
-  for (let i = 0; i < AURA_COUNT; i++) {
-    auraUvs[i * 2] = Math.random();
-    auraUvs[i * 2 + 1] = Math.random();
-    auraSeeds[i * 3] = (Math.random() - 0.5) * 2.0;
-    auraSeeds[i * 3 + 1] = (Math.random() - 0.5) * 2.0;
-    auraSeeds[i * 3 + 2] = Math.random();
-  }
-  const auraGeo = new THREE.BufferGeometry();
-  auraGeo.setAttribute('position', new THREE.BufferAttribute(auraDummyPos, 3));
-  auraGeo.setAttribute('aUv', new THREE.BufferAttribute(auraUvs, 2));
-  auraGeo.setAttribute('aSeed', new THREE.BufferAttribute(auraSeeds, 3));
-
-  const auraMat = new THREE.ShaderMaterial({
-    uniforms: sharedUniforms,
-    transparent: true,
-    depthWrite: false,
-    blending: isDarkTheme() ? THREE.AdditiveBlending : THREE.NormalBlending,
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uVelocity;
-      uniform float uShapeProgress;
-      attribute vec2 aUv;
-      attribute vec3 aSeed;
-      varying float vSeed;
-      ${PARAMETRIC_GLSL}
-
-      void main() {
-        vSeed = aSeed.z;
-        vec2 animatedUv = fract(aUv + vec2(uTime * 0.018 * (0.4 + aSeed.z), 0.0));
-        vec3 basePos = evalMorphShape(animatedUv, uShapeProgress, uTime);
-
-        // Scatter halo outward during morph transitions and fast Lenis scrolls
-        float trans = sin(fract(uShapeProgress) * PI);
-        float scatter = 0.24 + trans * 0.95 + clamp(abs(uVelocity) * 0.025, 0.0, 1.35);
-        vec3 dir = normalize(vec3(aSeed.x, aSeed.y, sin(aSeed.z * TAU + uTime)));
-        vec3 pos = basePos + dir * scatter * (0.35 + aSeed.z * 0.85);
-
-        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
-        gl_Position = projectionMatrix * mvPos;
-        gl_PointSize = (1.6 + aSeed.z * 2.4) * (135.0 / max(1.0, -mvPos.z));
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uLightMode;
-      uniform vec3 uAccentA;
-      uniform vec3 uAccentB;
-      varying float vSeed;
-
-      void main() {
-        float d = length(gl_PointCoord - vec2(0.5));
-        if (d > 0.5) discard;
-        float glow = pow(1.0 - d * 2.0, 2.0);
-        vec3 col = mix(uAccentA, uAccentB, vSeed);
-        gl_FragColor = vec4(col, glow * mix(0.75, 0.55, uLightMode));
-      }
-    `,
-  });
-  const auraPoints = new THREE.Points(auraGeo, auraMat);
-  coreGroup.add(auraPoints);
-
-  // --- 6. LAYER 3: 3D GYROSCOPIC ORBITAL RINGS ---
-  const gyroGroup = new THREE.Group();
-  coreGroup.add(gyroGroup);
-
-  const ringConfigs = [
-    { r: 4.35, tube: 0.026, rx: 1.15, ry: 0.35, color: isDarkTheme() ? initPal[0] : initPal[2] },
-    { r: 5.15, tube: 0.02, rx: -0.75, ry: 0.9, color: isDarkTheme() ? initPal[1] : initPal[3] },
-    { r: 6.0, tube: 0.015, rx: 0.4, ry: -1.1, color: 0x64748b },
-  ];
-  const gyroRings = ringConfigs.map((cfg) => {
-    const mesh = new THREE.Mesh(
-      new THREE.TorusGeometry(cfg.r, cfg.tube, 16, 128),
-      new THREE.MeshBasicMaterial({
-        color: cfg.color,
-        transparent: true,
-        opacity: isDarkTheme() ? 0.44 : 0.32,
-        blending: isDarkTheme() ? THREE.AdditiveBlending : THREE.NormalBlending,
-        depthWrite: false,
-      })
-    );
-    mesh.rotation.set(cfg.rx, cfg.ry, 0);
-    gyroGroup.add(mesh);
-    return mesh;
-  });
-
-  // --- 7. LAYER 4: 64 INSTANCED DATA-CRYSTAL SATELLITES ---
-  const SHARD_COUNT = isMobile() ? 36 : 64;
-  const shardGeo = new THREE.OctahedronGeometry(0.16, 0);
-  const shardMat = new THREE.MeshStandardMaterial({
-    color: isDarkTheme() ? 0xdbeafe : 0x1e293b,
-    emissive: new THREE.Color(isDarkTheme() ? initPal[0] : initPal[2]),
-    emissiveIntensity: isDarkTheme() ? 0.65 : 0.25,
-    metalness: 0.8,
-    roughness: 0.22,
-  });
-  const shardMesh = new THREE.InstancedMesh(shardGeo, shardMat, SHARD_COUNT);
-  const shardData = [];
-  const dummy = new THREE.Object3D();
-
-  for (let i = 0; i < SHARD_COUNT; i++) {
-    const angle = (i / SHARD_COUNT) * Math.PI * 2;
-    const radius = 4.7 + Math.random() * 5.6;
-    const ySpread = (Math.random() - 0.5) * 6.5;
-    const speed = (0.12 + Math.random() * 0.24) * (Math.random() > 0.5 ? 1 : -1);
-    const scale = 0.45 + Math.random() * 1.1;
-    shardData.push({ angle, radius, ySpread, speed, scale, phase: Math.random() * Math.PI * 2 });
-  }
-  coreGroup.add(shardMesh);
-
-  // --- 8. LAYER 5: INFINITE 3D VOLUMETRIC WARP TUNNEL (36 HEXAGONAL PORTAL RINGS) ---
-  const TUNNEL_COUNT = 36;
-  const TUNNEL_SPAN = 160;
-  const tunnelGeo = new THREE.TorusGeometry(11.6, 0.042, 8, 6);
-  const tunnelMat = new THREE.MeshBasicMaterial({
-    color: isDarkTheme() ? initPal[0] : initPal[2],
-    transparent: true,
-    opacity: isDarkTheme() ? 0.22 : 0.16,
-    blending: isDarkTheme() ? THREE.AdditiveBlending : THREE.NormalBlending,
-    depthWrite: false,
-  });
-  const tunnelMesh = new THREE.InstancedMesh(tunnelGeo, tunnelMat, TUNNEL_COUNT);
-  scene.add(tunnelMesh);
-
-  // --- 9. LAYER 6: DUAL PROCEDURAL GLSL TOPOGRAPHIC ENERGY TERRAINS ---
   const terrainGeo = new THREE.PlaneGeometry(170, 170, isMobile() ? 52 : 90, isMobile() ? 52 : 90);
   const terrainMat = new THREE.ShaderMaterial({
     uniforms: sharedUniforms,
@@ -537,7 +419,7 @@ import * as THREE from 'three';
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform float uTime;
-      uniform float uVelocity;
+      uniform float uBuild;
       varying vec2 vUv;
       varying float vElev;
       varying float vDist;
@@ -546,9 +428,10 @@ import * as THREE from 'three';
       void main() {
         vUv = uv;
         vec3 pos = position;
-        float flow = uTime * 0.52 + uVelocity * 0.015;
-        float elev = snoise(vec3(pos.x * 0.055, pos.y * 0.055 - flow * 0.28, uTime * 0.12)) * 2.3
-                   + snoise(vec3(pos.x * 0.14, pos.y * 0.14 - flow * 0.5, 1.7)) * 0.7;
+        float radial = length(pos.xy);
+        // Keep central architectural building site flat, undulating hills outside radius 16
+        float siteMask = smoothstep(12.0, 28.0, radial);
+        float elev = snoise(vec3(pos.x * 0.045, pos.y * 0.045 - uTime * 0.08, uTime * 0.06)) * 2.6 * siteMask;
         pos.z += elev;
         vElev = elev;
         vec4 worldPos = modelMatrix * vec4(pos, 1.0);
@@ -565,48 +448,40 @@ import * as THREE from 'three';
       varying float vDist;
 
       void main() {
-        vec2 grid = abs(fract(vUv * 44.0 - 0.5) - 0.5) / fwidth(vUv * 44.0);
+        vec2 grid = abs(fract(vUv * 56.0 - 0.5) - 0.5) / fwidth(vUv * 56.0);
         float line = 1.0 - min(min(grid.x, grid.y), 1.0);
-        float contour = smoothstep(0.08, 0.0, abs(fract(vElev * 0.65) - 0.5));
-        float pattern = max(line * 0.52, contour * 0.85);
+        float contour = smoothstep(0.08, 0.0, abs(fract(vElev * 0.7) - 0.5));
+        float pattern = max(line * 0.58, contour * 0.78);
 
-        float distFade = 1.0 - smoothstep(14.0, 80.0, vDist);
-        vec3 col = mix(uAccentA, uAccentB, smoothstep(-1.5, 2.2, vElev));
-        col = mix(col, vec3(0.12, 0.16, 0.24), uLightMode * 0.35);
-        float alpha = pattern * distFade * mix(0.42, 0.30, uLightMode);
+        float distFade = 1.0 - smoothstep(16.0, 82.0, vDist);
+        vec3 col = mix(uAccentA, uAccentB, smoothstep(-1.0, 2.0, vElev));
+        col = mix(col, vec3(0.14, 0.18, 0.28), uLightMode * 0.45);
+        float alpha = pattern * distFade * mix(0.36, 0.28, uLightMode);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
     `,
   });
+  const groundTerrain = new THREE.Mesh(terrainGeo, terrainMat);
+  groundTerrain.rotation.x = -Math.PI / 2;
+  groundTerrain.position.set(0, -3.45, 0);
+  scene.add(groundTerrain);
 
-  const floorTerrain = new THREE.Mesh(terrainGeo, terrainMat);
-  floorTerrain.rotation.x = -Math.PI / 2;
-  floorTerrain.position.set(0, -7.8, -32);
-  scene.add(floorTerrain);
-
-  const ceilingTerrain = new THREE.Mesh(terrainGeo, terrainMat);
-  ceilingTerrain.rotation.x = Math.PI / 2;
-  ceilingTerrain.position.set(0, 9.8, -32);
-  scene.add(ceilingTerrain);
-
-  // --- 10. LAYER 7: 10,000-PARTICLE GPU NEBULA & HYPERSPACE STARFIELD ---
-  const PARTICLE_COUNT = isMobile() ? 3800 : 10000;
+  // Subtle Atmospheric Architectural Data Motes / Sky-Lanes (7,000 GPU particles)
+  const PARTICLE_COUNT = isMobile() ? 2800 : 7000;
   const pPos = new Float32Array(PARTICLE_COUNT * 3);
   const pScale = new Float32Array(PARTICLE_COUNT);
   const pSeed = new Float32Array(PARTICLE_COUNT);
 
   for (let i = 0; i < PARTICLE_COUNT; i++) {
     const i3 = i * 3;
-    const arm = i % 3;
-    const t = Math.random();
-    const radius = 3.5 + Math.pow(t, 0.72) * 46.0;
-    const theta = arm * ((Math.PI * 2) / 3) + radius * 0.24 + (Math.random() - 0.5) * 1.4;
-    pPos[i3] = Math.cos(theta) * radius;
-    pPos[i3 + 1] = (Math.random() - 0.5) * 28.0;
-    pPos[i3 + 2] = (Math.random() - 0.5) * 150.0 - 25.0;
-    pScale[i] = 0.5 + Math.random() * 2.2;
-    pSeed[i] = Math.random();
+    const angle = rand() * Math.PI * 2;
+    const radius = 3.5 + Math.pow(rand(), 0.7) * 34.0;
+    pPos[i3] = Math.cos(angle) * radius;
+    pPos[i3 + 1] = -2.5 + rand() * 24.0;
+    pPos[i3 + 2] = Math.sin(angle) * radius;
+    pScale[i] = 0.6 + rand() * 2.0;
+    pSeed[i] = rand();
   }
 
   const particleGeo = new THREE.BufferGeometry();
@@ -622,6 +497,7 @@ import * as THREE from 'three';
     vertexShader: /* glsl */ `
       uniform float uTime;
       uniform float uVelocity;
+      uniform float uBuild;
       attribute float aScale;
       attribute float aSeed;
       varying float vSeed;
@@ -630,19 +506,17 @@ import * as THREE from 'three';
       void main() {
         vSeed = aSeed;
         vec3 pos = position;
-        float angle = uTime * (0.04 + aSeed * 0.04);
-        float c = cos(angle);
-        float s = sin(angle);
-        pos.xy = mat2(c, -s, s, c) * pos.xy;
-
-        float drift = mod(pos.z + uTime * 2.4 + abs(uVelocity) * 0.14 + 90.0, 150.0) - 90.0;
-        pos.z = drift;
+        float orbit = uTime * (0.04 + aSeed * 0.05) + uBuild * 1.4;
+        float c = cos(orbit);
+        float s = sin(orbit);
+        pos.xz = mat2(c, -s, s, c) * pos.xz;
+        pos.y = mod(pos.y + uTime * (0.35 + aSeed * 0.45) + 2.5, 24.0) - 2.5;
 
         vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
         gl_Position = projectionMatrix * mvPosition;
-        float sizeBoost = 1.0 + clamp(abs(uVelocity) * 0.025, 0.0, 1.8);
-        gl_PointSize = aScale * sizeBoost * (150.0 / max(1.0, -mvPosition.z));
-        vAlpha = smoothstep(110.0, 12.0, -mvPosition.z);
+        float boost = 1.0 + clamp(abs(uVelocity) * 0.02, 0.0, 1.4);
+        gl_PointSize = aScale * boost * (135.0 / max(1.0, -mvPosition.z));
+        vAlpha = smoothstep(85.0, 8.0, -mvPosition.z) * (0.35 + 0.65 * uBuild);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -655,42 +529,28 @@ import * as THREE from 'three';
       void main() {
         float d = length(gl_PointCoord - vec2(0.5));
         if (d > 0.5) discard;
-        float glow = pow(1.0 - d * 2.0, 2.1);
+        float glow = pow(1.0 - d * 2.0, 2.2);
         vec3 col = mix(uAccentA, uAccentB, vSeed);
-        col = mix(col, vec3(1.0), 0.22 * (1.0 - uLightMode));
-        gl_FragColor = vec4(col, glow * vAlpha * mix(0.82, 0.46, uLightMode));
+        col = mix(col, vec3(1.0), 0.2 * (1.0 - uLightMode));
+        gl_FragColor = vec4(col, glow * vAlpha * mix(0.75, 0.42, uLightMode));
       }
     `,
   });
   const particles = new THREE.Points(particleGeo, particleMat);
   scene.add(particles);
 
-  // --- 11. DYNAMIC LIGHTING RIG ---
-  const ambientLight = new THREE.AmbientLight(0x94a3b8, 0.85);
-  scene.add(ambientLight);
-  const keyLight = new THREE.PointLight(isDarkTheme() ? initPal[0] : initPal[2], 45, 50);
-  keyLight.position.set(8, 6, 10);
-  scene.add(keyLight);
-  const rimLight = new THREE.PointLight(isDarkTheme() ? initPal[1] : initPal[3], 38, 50);
-  rimLight.position.set(-9, -4, 6);
-  scene.add(rimLight);
-
-  // --- 12. GSAP SCROLLTRIGGER 3D CAMERA & SHAPE MORPH CHOREOGRAPHY ---
+  // --- 7. GSAP SCROLLTRIGGER MASTER BUILDING & CAMERA CHOREOGRAPHY ---
   const rig = {
-    camX: 0,
-    camY: 0.3,
-    camZ: 12.5,
-    lookX: 0.9,
-    lookY: 0.0,
+    build: 0.06, // Starts minimal on Page 1 (foundation + rising corner piers)
+    camX: 0.6,
+    camY: 2.6,
+    camZ: 14.5,
+    lookX: isMobile() ? 0 : 2.1,
+    lookY: -1.4,
     lookZ: 0.0,
-    roll: 0.0,
-    coreX: isMobile() ? 0 : 3.0,
-    coreY: 0.1,
-    coreZ: 0.0,
-    coreScale: 1.0,
-    shardSpread: 1.0,
-    shapeProgress: 0.0, // 0=TorusKnot, 1=Mobius, 2=DoubleHelix, 3=StarCrystal, 4=Astrolabe
-    tunnelOffset: 0.0,
+    siteX: isMobile() ? 0 : 3.2,
+    siteY: -3.4,
+    siteRotY: 0.42,
   };
 
   if (hasGSAP && hasScrollTrigger && !reducedMotion.matches) {
@@ -703,80 +563,64 @@ import * as THREE from 'three';
       },
     });
 
-    // Hero (0: Torus Knot) -> Selected Work (1: Möbius Ribbon)
+    // Hero (minimal foundation) -> Selected Work (structural steel & cantilevered floors rising)
     masterTL
       .to(rig, {
-        camX: -2.3,
-        camY: 1.1,
-        camZ: 9.4,
-        lookX: -0.4,
-        lookY: 0.1,
-        lookZ: -5.5,
-        roll: 0.11,
-        coreX: isMobile() ? 0 : -3.1,
-        coreY: -0.2,
-        coreZ: -2.4,
-        coreScale: 1.12,
-        shardSpread: 1.45,
-        shapeProgress: 1.0,
-        tunnelOffset: 36,
+        build: 0.34,
+        camX: -4.2,
+        camY: 3.4,
+        camZ: 13.8,
+        lookX: isMobile() ? 0 : -1.8,
+        lookY: 0.6,
+        lookZ: 0.0,
+        siteX: isMobile() ? 0 : -3.0,
+        siteY: -3.8,
+        siteRotY: 1.55,
         duration: 1.2,
         ease: 'none',
       })
-      // Selected Work (1: Möbius Ribbon) -> About (2: Double-Helix Lattice)
+      // Selected Work -> About (glass facade, flanking wings & illuminated skybridges)
       .to(rig, {
-        camX: 3.3,
-        camY: -0.7,
-        camZ: 10.6,
-        lookX: 0.4,
-        lookY: 0.2,
-        lookZ: -1.5,
-        roll: -0.09,
-        coreX: isMobile() ? 0 : 2.8,
-        coreY: 0.3,
-        coreZ: -1.2,
-        coreScale: 0.98,
-        shardSpread: 1.22,
-        shapeProgress: 2.0,
-        tunnelOffset: 72,
-        duration: 1.0,
-        ease: 'none',
-      })
-      // About (2: Double-Helix Lattice) -> Skills (3: 3D Superformula Star Crystal)
-      .to(rig, {
-        camX: 0.0,
-        camY: 3.4,
-        camZ: 11.6,
-        lookX: 0.0,
-        lookY: -1.0,
-        lookZ: -7.5,
-        roll: 0.04,
-        coreX: 0.0,
-        coreY: -0.6,
-        coreZ: -3.8,
-        coreScale: 1.18,
-        shardSpread: 1.75,
-        shapeProgress: 3.0,
-        tunnelOffset: 110,
-        duration: 1.0,
-        ease: 'none',
-      })
-      // Skills (3: Star Crystal) -> Contact (4: Lissajous Astrolabe Ring)
-      .to(rig, {
-        camX: 0.0,
-        camY: 0.2,
-        camZ: 9.8,
-        lookX: 0.0,
-        lookY: 0.0,
+        build: 0.62,
+        camX: 5.4,
+        camY: 5.2,
+        camZ: 14.6,
+        lookX: isMobile() ? 0 : 1.6,
+        lookY: 2.0,
         lookZ: 0.0,
-        roll: 0.0,
-        coreX: isMobile() ? 0 : 2.6,
-        coreY: 0.0,
-        coreZ: -0.6,
-        coreScale: 1.06,
-        shardSpread: 1.05,
-        shapeProgress: 4.0,
-        tunnelOffset: 148,
+        siteX: isMobile() ? 0 : 2.8,
+        siteY: -4.2,
+        siteRotY: 2.85,
+        duration: 1.0,
+        ease: 'none',
+      })
+      // About -> Skills (elevated architectural skyline overview as 44 district buildings rise)
+      .to(rig, {
+        build: 0.86,
+        camX: 0.0,
+        camY: 11.2,
+        camZ: 17.5,
+        lookX: 0.0,
+        lookY: 2.4,
+        lookZ: 0.0,
+        siteX: 0.0,
+        siteY: -4.6,
+        siteRotY: 4.15,
+        duration: 1.0,
+        ease: 'none',
+      })
+      // Skills -> Contact (100% fully developed illuminated metropolis + glowing spire crown)
+      .to(rig, {
+        build: 1.0,
+        camX: -1.8,
+        camY: 6.4,
+        camZ: 15.8,
+        lookX: isMobile() ? 0 : 1.5,
+        lookY: 3.2,
+        lookZ: 0.0,
+        siteX: isMobile() ? 0 : 2.9,
+        siteY: -4.4,
+        siteRotY: 5.45,
         duration: 1.0,
         ease: 'none',
       });
@@ -804,10 +648,118 @@ import * as THREE from 'three';
         },
       });
     });
+  } else if (reducedMotion.matches) {
+    rig.build = 0.72;
   }
 
-  // --- 13. THEME-AWARE PROJECT PALETTE & LIGHT/DARK TRANSITIONS ---
-  function syncPalette(index, duration = 0.85) {
+  // --- 8. UPDATE PROCEDURAL BUILDING DEVELOPMENT FOR CURRENT SCROLL ---
+  function updateBuildingDevelopment(p, t) {
+    // 1. Central structural core shaft grows from foundation up to full tower height
+    const coreP = smoothstep(0.0, 0.76, p);
+    const coreH = Math.max(0.35, coreP * TOWER_H);
+    coreShaft.scale.set(1, coreH, 1);
+    coreShaft.position.y = 0.38 + coreH * 0.5;
+
+    // Blueprint ghost wireframe gently fades as real structure replaces it
+    ghostWire.material.opacity = (isDarkTheme() ? 0.2 : 0.18) * (1 - smoothstep(0.55, 0.92, p)) + 0.04;
+
+    // 2. 16 Perimeter Structural Steel Columns rise slightly ahead of slabs
+    for (let i = 0; i < columnCoords.length; i++) {
+      const c = columnCoords[i];
+      const baseStart = c.isCorner ? 0.0 : 0.06 + c.delay;
+      const colP = smoothstep(baseStart, 0.72 + c.delay, p);
+      const minH = c.isCorner ? 0.9 : 0.01;
+      const h = minH + colP * (TOWER_H - minH);
+      dummy.position.set(c.x, 0.38 + h * 0.5, c.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, h, 1);
+      dummy.updateMatrix();
+      colMesh.setMatrixAt(i, dummy.matrix);
+    }
+    colMesh.instanceMatrix.needsUpdate = true;
+
+    // 3. 22 Cantilevered Floor Slabs, Glowing Edge Trim & Glass Curtain-Wall Facade
+    for (let i = 0; i < MAX_FLOORS; i++) {
+      const f = floorMeta[i];
+      const fp = smoothstep(f.startP, f.endP, p);
+      const snap = fp > 0.001 ? Math.min(1.03, easeOutBack(fp)) : 0.0001;
+
+      // Floor slab
+      dummy.position.set(0, f.y - (1 - fp) * 0.45, 0);
+      dummy.rotation.set(0, f.twist * fp, 0);
+      dummy.scale.set(f.w * snap, Math.max(0.001, fp), f.d * snap);
+      dummy.updateMatrix();
+      slabMesh.setMatrixAt(i, dummy.matrix);
+
+      // Glowing edge trim
+      dummy.position.set(0, f.y + 0.065 - (1 - fp) * 0.45, 0);
+      dummy.scale.set((f.w + 0.05) * snap, Math.max(0.001, fp), (f.d + 0.05) * snap);
+      dummy.updateMatrix();
+      slabTrimMesh.setMatrixAt(i, dummy.matrix);
+
+      // Glass facade arrives slightly after each slab locks in
+      const gp = smoothstep(f.startP + 0.07, f.endP + 0.1, p);
+      dummy.position.set(0, f.y + FLOOR_H * 0.5, 0);
+      dummy.rotation.set(0, f.twist * fp, 0);
+      dummy.scale.set(f.w * 0.92 * Math.max(0.0001, gp), Math.max(0.0001, gp), f.d * 0.92 * Math.max(0.0001, gp));
+      dummy.updateMatrix();
+      facadeMesh.setMatrixAt(i, dummy.matrix);
+    }
+    slabMesh.instanceMatrix.needsUpdate = true;
+    slabTrimMesh.instanceMatrix.needsUpdate = true;
+    facadeMesh.instanceMatrix.needsUpdate = true;
+
+    // 4. 4 Flanking Mid-Rise Wings + Illuminated Skybridges
+    for (const w of wingMeshes) {
+      const wp = smoothstep(w.cfg.startP, w.cfg.endP, p);
+      const h = Math.max(0.001, wp * w.cfg.maxH);
+      w.group.visible = wp > 0.002;
+      w.body.scale.set(1, h, 1);
+      w.body.position.y = h * 0.5;
+      w.skin.scale.set(1, Math.max(0.001, h * 0.96), 1);
+      w.skin.position.y = h * 0.5;
+      w.cap.position.y = h + 0.04;
+
+      const bp = smoothstep(w.cfg.startP + 0.16, w.cfg.endP + 0.08, p);
+      w.bridge.visible = bp > 0.01;
+      w.bridgeRail.visible = bp > 0.01;
+      w.bridge.scale.set(bp, 1, bp);
+      w.bridgeRail.scale.set(bp, 1, bp);
+    }
+
+    // 5. Terraced Crown, Halo & Twin Spires
+    const crownP = smoothstep(0.68, 0.95, p);
+    crownGroup.visible = crownP > 0.005;
+    crownGroup.scale.setScalar(Math.max(0.001, easeOutBack(crownP)));
+    crownHalo.rotation.z = t * 0.45;
+    beaconOrb.rotation.y = t * 1.4;
+    beaconOrb.position.y = 3.35 + Math.sin(t * 2.6) * 0.1;
+
+    // 6. 44 Surrounding Skyline District Towers
+    for (let i = 0; i < CITY_COUNT; i++) {
+      const c = cityData[i];
+      const cp = smoothstep(c.startP, c.endP, p);
+      const h = Math.max(0.001, cp * c.maxH);
+      dummy.position.set(c.x, h * 0.5, c.z);
+      dummy.rotation.set(0, c.rotY, 0);
+      dummy.scale.set(c.w * Math.max(0.001, cp), h, c.d * Math.max(0.001, cp));
+      dummy.updateMatrix();
+      cityMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(c.x, h + 0.03, c.z);
+      dummy.scale.set(c.w * 1.02 * Math.max(0.001, cp), cp > 0.02 ? 1 : 0.001, c.d * 1.02 * Math.max(0.001, cp));
+      dummy.updateMatrix();
+      cityCapMesh.setMatrixAt(i, dummy.matrix);
+    }
+    cityMesh.instanceMatrix.needsUpdate = true;
+    cityCapMesh.instanceMatrix.needsUpdate = true;
+
+    // Survey ring pulses gently
+    surveyRing.rotation.z = t * 0.12;
+  }
+
+  // --- 9. THEME-AWARE PROJECT PALETTE & LIGHT/DARK STUDIO TRANSITIONS ---
+  function syncPalette(index, duration = 0.8) {
     activeProjectIndex = index;
     const dark = isDarkTheme();
     const pair = PROJECT_PALETTES[index % PROJECT_PALETTES.length] || PROJECT_PALETTES[0];
@@ -815,27 +767,32 @@ import * as THREE from 'three';
     const colB = new THREE.Color(dark ? pair[1] : pair[3]);
 
     if (hasGSAP) {
-      window.gsap.to(sharedUniforms.uAccentA.value, { r: colA.r, g: colA.g, b: colA.b, duration, ease: 'power2.out' });
-      window.gsap.to(sharedUniforms.uAccentB.value, { r: colB.r, g: colB.g, b: colB.b, duration, ease: 'power2.out' });
-      window.gsap.to(tunnelMat.color, { r: colA.r, g: colA.g, b: colA.b, duration });
-      window.gsap.to(shardMat.emissive, { r: colA.r, g: colA.g, b: colA.b, duration });
-      window.gsap.to(gyroRings[0].material.color, { r: colA.r, g: colA.g, b: colA.b, duration });
-      window.gsap.to(gyroRings[1].material.color, { r: colB.r, g: colB.g, b: colB.b, duration });
-      window.gsap.to(keyLight.color, { r: colA.r, g: colA.g, b: colA.b, duration });
-      window.gsap.to(rimLight.color, { r: colB.r, g: colB.g, b: colB.b, duration });
+      window.gsap.to(sharedUniforms.uAccentA.value, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(sharedUniforms.uAccentB.value, { r: colB.r, g: colB.g, b: colB.b, duration });
+      window.gsap.to(trimMat.color, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(trimMat.emissive, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(glassMat.emissive, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(beaconMat.color, { r: colB.r, g: colB.g, b: colB.b, duration });
+      window.gsap.to(beaconMat.emissive, { r: colB.r, g: colB.g, b: colB.b, duration });
+      window.gsap.to(blueprintLineMat.color, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(ghostWire.material.color, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(surveyRing.material.color, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(fillLight.color, { r: colA.r, g: colA.g, b: colA.b, duration });
+      window.gsap.to(accentPoint.color, { r: colB.r, g: colB.g, b: colB.b, duration });
     } else {
       sharedUniforms.uAccentA.value.copy(colA);
       sharedUniforms.uAccentB.value.copy(colB);
-      tunnelMat.color.copy(colA);
-      shardMat.emissive.copy(colA);
+      trimMat.color.copy(colA);
+      trimMat.emissive.copy(colA);
+      beaconMat.color.copy(colB);
     }
   }
 
   function applyThemeTransition() {
     const dark = isDarkTheme();
     const targetBg = dark ? darkBg : lightBg;
-    renderer.toneMappingExposure = dark ? 1.15 : 1.02;
-    scene.fog.density = dark ? 0.022 : 0.015;
+    renderer.toneMappingExposure = dark ? 1.15 : 1.04;
+    scene.fog.density = dark ? 0.02 : 0.014;
 
     if (hasGSAP) {
       window.gsap.to(scene.background, { r: targetBg.r, g: targetBg.g, b: targetBg.b, duration: 0.6 });
@@ -847,36 +804,44 @@ import * as THREE from 'three';
       sharedUniforms.uLightMode.value = dark ? 0.0 : 1.0;
     }
 
-    const blend = dark ? THREE.AdditiveBlending : THREE.NormalBlending;
-    auraMat.blending = blend;
-    tunnelMat.blending = blend;
-    particleMat.blending = blend;
-    gyroRings.forEach((r) => {
-      r.material.blending = blend;
-      r.material.opacity = dark ? 0.44 : 0.3;
-      r.material.needsUpdate = true;
-    });
-    tunnelMat.opacity = dark ? 0.22 : 0.16;
-    shardMat.color.setHex(dark ? 0xdbeafe : 0x1e293b);
-    shardMat.emissiveIntensity = dark ? 0.65 : 0.25;
-    auraMat.needsUpdate = true;
-    tunnelMat.needsUpdate = true;
+    // Architectural material swap: Dark Obsidian Metropolis <-> Light Alabaster Museum Maquette
+    concreteMat.color.setHex(dark ? 0x111927 : 0xeae4d8);
+    concreteMat.metalness = dark ? 0.45 : 0.08;
+    concreteMat.roughness = dark ? 0.42 : 0.68;
+
+    cityMat.color.setHex(dark ? 0x0d1522 : 0xdfd8ca);
+    cityMat.metalness = dark ? 0.38 : 0.06;
+    cityMat.roughness = dark ? 0.5 : 0.74;
+
+    steelMat.color.setHex(dark ? 0x243248 : 0x334155);
+    glassMat.color.setHex(dark ? 0x0b1b2e : 0x1e40af);
+    glassMat.emissiveIntensity = dark ? 0.28 : 0.08;
+    glassMat.opacity = dark ? 0.76 : 0.56;
+
+    trimMat.emissiveIntensity = dark ? 1.15 : 0.35;
+    beaconMat.emissiveIntensity = dark ? 1.6 : 0.55;
+
+    hemiLight.color.setHex(dark ? 0x6ba6ff : 0xffffff);
+    hemiLight.groundColor.setHex(dark ? 0x0b101d : 0xd8cfc0);
+    hemiLight.intensity = dark ? 0.65 : 1.25;
+    sunLight.color.setHex(dark ? 0xdbeafe : 0xfff8ee);
+    sunLight.intensity = dark ? 1.35 : 1.75;
+
+    particleMat.blending = dark ? THREE.AdditiveBlending : THREE.NormalBlending;
     particleMat.needsUpdate = true;
 
     syncPalette(activeProjectIndex, 0.6);
   }
 
-  document.addEventListener('projectscenechange', (e) => syncPalette(Number(e.detail) || 0, 0.85));
+  document.addEventListener('projectscenechange', (e) => syncPalette(Number(e.detail) || 0, 0.8));
   document.addEventListener('themechange', applyThemeTransition);
 
-  // --- 14. INTERACTIVE POINTER & RESIZE ---
+  // --- 10. POINTER & RESIZE ---
   let pointerX = 0;
   let pointerY = 0;
   let smoothPointerX = 0;
   let smoothPointerY = 0;
   let elapsed = 0;
-  let lastTime = performance.now();
-  let rafId = 0;
 
   window.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse') return;
@@ -903,27 +868,15 @@ import * as THREE from 'three';
     if (hasScrollTrigger) window.ScrollTrigger.refresh();
   });
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    } else if (!reducedMotion.matches) {
-      lastTime = performance.now();
-      requestTick();
-    }
-  });
-
-  // --- 15. MAIN 60FPS RENDER LOOP ---
+  // --- 11. SINGLE UNIFIED 60FPS TICKER (LENIS + SCROLLTRIGGER + THREE.JS) ---
   const lookTarget = new THREE.Vector3();
 
-  function renderFrame(now) {
-    rafId = 0;
-    const dt = Math.min((now - lastTime) / 1000, 0.08);
-    lastTime = now;
+  function tickFrame(timeSec, deltaMs) {
+    if (document.hidden) return;
+    if (lenis) lenis.raf(timeSec * 1000);
 
-    if (!reducedMotion.matches) {
-      elapsed += dt;
-    }
+    const dt = Math.min((deltaMs || 16.6) / 1000, 0.08);
+    if (!reducedMotion.matches) elapsed += dt;
 
     const ease = 1 - Math.exp(-dt * 7.5);
     smoothPointerX += (pointerX - smoothPointerX) * ease;
@@ -933,18 +886,23 @@ import * as THREE from 'three';
 
     sharedUniforms.uTime.value = elapsed;
     sharedUniforms.uVelocity.value = smoothVelocity;
-    sharedUniforms.uShapeProgress.value = rig.shapeProgress;
-    sharedUniforms.uPointer.value.set(smoothPointerX, smoothPointerY);
+    sharedUniforms.uBuild.value = rig.build;
 
-    // Dynamic FOV kick proportional to Lenis scroll velocity
-    const targetFov = 54 + Math.min(13, Math.abs(smoothVelocity) * 0.24);
-    if (Math.abs(camera.fov - targetFov) > 0.05) {
+    // Dynamic subtle FOV lift on fast Lenis scroll
+    const targetFov = 48 + Math.min(8, Math.abs(smoothVelocity) * 0.16);
+    if (Math.abs(camera.fov - targetFov) > 0.04) {
       camera.fov += (targetFov - camera.fov) * ease;
       camera.updateProjectionMatrix();
     }
 
+    // Position & gently rotate architectural site
+    siteGroup.position.set(rig.siteX, rig.siteY, 0);
+    siteGroup.rotation.y = rig.siteRotY + elapsed * 0.055 + smoothPointerX * 0.16;
+
+    updateBuildingDevelopment(rig.build, elapsed);
+
     camera.position.set(
-      rig.camX + smoothPointerX * 0.85,
+      rig.camX + smoothPointerX * 0.95,
       rig.camY + smoothPointerY * 0.55,
       rig.camZ
     );
@@ -954,72 +912,23 @@ import * as THREE from 'three';
       rig.lookZ
     );
     camera.lookAt(lookTarget);
-    camera.rotation.z += rig.roll + smoothPointerX * -0.035;
-
-    // Morphing Parametric Sculpture & Aura
-    coreGroup.position.set(rig.coreX, rig.coreY + Math.sin(elapsed * 0.85) * 0.16, rig.coreZ);
-    const spinY = elapsed * 0.22 + smoothPointerX * 0.38;
-    const spinX = elapsed * 0.13 - smoothPointerY * 0.26;
-    morphMesh.scale.setScalar(rig.coreScale);
-    morphMesh.rotation.set(spinX, spinY, 0);
-    morphWireMesh.scale.setScalar(rig.coreScale * 1.015);
-    morphWireMesh.rotation.set(spinX, spinY, 0);
-    auraPoints.scale.setScalar(rig.coreScale);
-    auraPoints.rotation.set(spinX, spinY, 0);
-
-    // Gyroscope rings
-    gyroRings[0].rotation.x = 1.15 + elapsed * 0.22;
-    gyroRings[0].rotation.y = 0.35 - elapsed * 0.18;
-    gyroRings[1].rotation.x = -0.75 - elapsed * 0.16;
-    gyroRings[1].rotation.z = elapsed * 0.24;
-    gyroRings[2].rotation.y = -1.1 + elapsed * 0.12;
-    gyroRings[2].rotation.x = 0.4 + Math.sin(elapsed * 0.3) * 0.2;
-
-    // Instanced Data-Crystal Satellites
-    for (let i = 0; i < SHARD_COUNT; i++) {
-      const d = shardData[i];
-      const a = d.angle + elapsed * d.speed;
-      const r = d.radius * rig.shardSpread;
-      dummy.position.set(
-        Math.cos(a) * r,
-        d.ySpread + Math.sin(elapsed * 0.9 + d.phase) * 0.45,
-        Math.sin(a) * r
-      );
-      dummy.rotation.set(elapsed * 0.7 + d.phase, elapsed * 0.9 + d.phase, d.phase);
-      dummy.scale.setScalar(d.scale);
-      dummy.updateMatrix();
-      shardMesh.setMatrixAt(i, dummy.matrix);
-    }
-    shardMesh.instanceMatrix.needsUpdate = true;
-
-    // Instanced Infinite Volumetric Warp Tunnel
-    const warpTravel = elapsed * 4.2 + rig.tunnelOffset;
-    for (let i = 0; i < TUNNEL_COUNT; i++) {
-      const baseZ = (i / TUNNEL_COUNT) * TUNNEL_SPAN;
-      const z = ((baseZ + warpTravel) % TUNNEL_SPAN) - (TUNNEL_SPAN - 18);
-      const pulse = 1.0 + Math.sin(elapsed * 1.4 + i * 0.5) * 0.06;
-      dummy.position.set(Math.sin(i * 0.4 + elapsed * 0.15) * 0.9, Math.cos(i * 0.35 + elapsed * 0.12) * 0.6, z);
-      dummy.rotation.set(0, 0, i * 0.18 + elapsed * 0.08 * (i % 2 === 0 ? 1 : -1));
-      dummy.scale.set(pulse, pulse, 1);
-      dummy.updateMatrix();
-      tunnelMesh.setMatrixAt(i, dummy.matrix);
-    }
-    tunnelMesh.instanceMatrix.needsUpdate = true;
 
     renderer.render(scene, camera);
     world?.classList.add('is-live');
-
-    if (!reducedMotion.matches) {
-      requestTick();
-    }
-  }
-
-  function requestTick() {
-    if (!rafId && !document.hidden) {
-      rafId = requestAnimationFrame(renderFrame);
-    }
   }
 
   applyThemeTransition();
-  renderFrame(performance.now());
+
+  if (hasGSAP) {
+    window.gsap.ticker.add((time, deltaTime) => tickFrame(time, deltaTime));
+    window.gsap.ticker.lagSmoothing(0);
+  } else {
+    let prev = performance.now();
+    const loop = (now) => {
+      tickFrame(now / 1000, now - prev);
+      prev = now;
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
 })();
